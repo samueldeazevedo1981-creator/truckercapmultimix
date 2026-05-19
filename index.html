@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="pt-PT">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Trucker Cap Multi Mix - Export JS Offline</title>
+
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#7c3aed">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="Multi Mix">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="apple-touch-icon" href="icon.png">
+    <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+    <link rel="icon" type="image/png" sizes="512x512" href="icon.png">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Biblioteca para conversão MP3 -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/lamejs/1.2.1/lame.all.min.js"></script>
+    <script type="importmap">
+    {
+        "imports": {
+            "react": "https://esm.sh/react@18.2.0",
+            "react-dom": "https://esm.sh/react-dom@18.2.0",
+            "lucide-react": "https://esm.sh/lucide-react@0.344.0",
+            "clsx": "https://esm.sh/clsx@2.1.0",
+            "tailwind-merge": "https://esm.sh/tailwind-merge@2.2.1",
+            "htm": "https://esm.sh/htm@3.1.1",
+            "tone": "https://esm.sh/tone@14.7.77"
+        }
+    }
+    </script>
+    <style>
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        .animate-fade-in { animation: fadeIn 0.4s ease-out forwards; }
+        
+        input[type="range"] { @apply h-1 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-violet-600; }
+        .progress-bar { @apply h-1.5 w-full bg-slate-800 rounded-full appearance-none cursor-pointer overflow-hidden; }
+        .progress-bar::-webkit-slider-thumb { @apply w-0 h-0 appearance-none shadow-[-100vw_0_0_100vw_#8b5cf6]; }
+        .custom-scrollbar::-webkit-scrollbar { width: 5px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #8b5cf6; border-radius: 10px; }
+        
+        .track-card { @apply bg-white p-4 rounded-[1.5rem] border border-slate-100 shadow-sm hover:shadow-lg transition-all duration-300; }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900 font-sans antialiased">
+    <div id="root"></div>
+
+    <script type="module">
+        import React, { useState, useEffect, useRef, useMemo } from 'react';
+        import ReactDOM from 'react-dom';
+        import htm from 'htm';
+        import * as Tone from 'tone';
+        import { 
+            Play, Pause, Square, Volume2, Music, Trash2, 
+            Upload, Headphones, Zap, Activity, Waves, AudioLines, 
+            SlidersHorizontal, Ear, RotateCcw, RefreshCw,
+            Download, Save, Loader2, ChevronDown, Volume1
+        } from 'lucide-react';
+        import { clsx } from 'clsx';
+        import { twMerge } from 'tailwind-merge';
+
+        const html = htm.bind(React.createElement);
+        const cn = (...inputs) => twMerge(clsx(inputs));
+
+        // --- UTILITÁRIOS DE ÁUDIO ---
+        function audioBufferToWav(buffer) {
+            let numOfChan = buffer.numberOfChannels, length = buffer.length * numOfChan * 2 + 44, bufferWav = new ArrayBuffer(length), view = new DataView(bufferWav), channels = [], i, sample, offset = 0, pos = 0;
+            const setUint16 = (d) => { view.setUint16(pos, d, true); pos += 2; };
+            const setUint32 = (d) => { view.setUint32(pos, d, true); pos += 4; };
+            setUint32(0x46464952); setUint32(length - 8); setUint32(0x45564157); setUint32(0x20746d66); setUint32(16); setUint16(1); setUint16(numOfChan); setUint32(buffer.sampleRate); setUint32(buffer.sampleRate * 2 * numOfChan); setUint16(numOfChan * 2); setUint16(16); setUint32(0x61746164); setUint32(length - pos - 4);
+            for(i=0; i<buffer.numberOfChannels; i++) channels.push(buffer.getChannelData(i));
+            while(pos < length) { for(i=0; i<numOfChan; i++) { sample = Math.max(-1, Math.min(1, channels[i][offset])); sample = (sample < 0 ? sample * 0x8000 : sample * 0x7FFF) | 0; view.setInt16(pos, sample, true); pos += 2; } offset++; }
+            return new Blob([bufferWav], { type: "audio/wav" });
+        }
+
+        async function audioBufferToMp3(buffer, onProgress = () => {}) {
+            // Conversão em blocos assíncronos: evita travar o navegador na exportação.
+            const channels = Math.min(2, buffer.numberOfChannels || 1);
+            const sampleRate = buffer.sampleRate || 44100;
+            const mp3encoder = new lamejs.Mp3Encoder(channels, sampleRate, 128);
+            const mp3Data = [];
+            const left = buffer.getChannelData(0);
+            const right = channels > 1 ? buffer.getChannelData(1) : left;
+            const blockSize = 1152;
+            const toInt16 = (value) => {
+                const s = Math.max(-1, Math.min(1, value || 0));
+                return s < 0 ? s * 0x8000 : s * 0x7FFF;
+            };
+            for (let i = 0; i < left.length; i += blockSize) {
+                const end = Math.min(i + blockSize, left.length);
+                const l = new Int16Array(end - i);
+                const r = new Int16Array(end - i);
+                for (let j = i, k = 0; j < end; j++, k++) {
+                    l[k] = toInt16(left[j]);
+                    r[k] = toInt16(right[j]);
+                }
+                const buf = channels > 1 ? mp3encoder.encodeBuffer(l, r) : mp3encoder.encodeBuffer(l);
+                if (buf.length > 0) mp3Data.push(buf);
+                if (i % (blockSize * 80) === 0) {
+                    onProgress(Math.min(99, 94 + Math.round((i / left.length) * 5)));
+                    await new Promise(resolve => setTimeout(resolve, 0));
+                }
+            }
+            const flush = mp3encoder.flush();
+            if (flush.length > 0) mp3Data.push(flush);
+            onProgress(99);
+            return new Blob(mp3Data, { type: 'audio/mp3' });
+        }
+
+
+
+        function getNativeAudioBuffer(toneBuffer) {
+            const native = toneBuffer?.get?.() || toneBuffer?._buffer || toneBuffer;
+            if (!native || !native.getChannelData || !native.sampleRate) {
+                throw new Error('Buffer de áudio inválido para exportação.');
+            }
+            return native;
+        }
+
+        function readLinear(channelData, index) {
+            if (index < 0 || index >= channelData.length - 1) return 0;
+            const i0 = Math.floor(index);
+            const frac = index - i0;
+            return channelData[i0] * (1 - frac) + channelData[i0 + 1] * frac;
+        }
+
+        function resampleBufferToRate(ctx, input, targetRate) {
+            const duration = input.duration || (input.length / input.sampleRate);
+            const outLen = Math.max(1, Math.round(duration * targetRate));
+            const out = ctx.createBuffer(input.numberOfChannels, outLen, targetRate);
+            const ratio = input.sampleRate / targetRate;
+            for (let ch = 0; ch < input.numberOfChannels; ch++) {
+                const src = input.getChannelData(ch);
+                const dst = out.getChannelData(ch);
+                for (let i = 0; i < outLen; i++) dst[i] = readLinear(src, i * ratio);
+            }
+            return out;
+        }
+
+        function mixBuffersToStereo(ctx, items, durationSeconds, sampleRate, onProgress = () => {}) {
+            const length = Math.max(1, Math.ceil(durationSeconds * sampleRate));
+            const out = ctx.createBuffer(2, length, sampleRate);
+            const left = out.getChannelData(0);
+            const right = out.getChannelData(1);
+
+            items.forEach((item, idx) => {
+                const buffer = item.buffer;
+                const srcL = buffer.getChannelData(0);
+                const srcR = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : srcL;
+                const pan = Math.max(-1, Math.min(1, item.pan || 0));
+                const panAngle = (pan + 1) * Math.PI / 4;
+                const lGain = Math.cos(panAngle) * (item.volume ?? 1);
+                const rGain = Math.sin(panAngle) * (item.volume ?? 1);
+                const n = Math.min(length, buffer.length);
+                for (let i = 0; i < n; i++) {
+                    left[i] += srcL[i] * lGain;
+                    right[i] += srcR[i] * rGain;
+                }
+                onProgress(5 + Math.round(((idx + 1) / items.length) * 75));
+            });
+
+            let peak = 0;
+            for (let i = 0; i < length; i++) {
+                const a = Math.abs(left[i]);
+                const b = Math.abs(right[i]);
+                if (a > peak) peak = a;
+                if (b > peak) peak = b;
+            }
+            if (peak > 0.98) {
+                const scale = 0.98 / peak;
+                for (let i = 0; i < length; i++) { left[i] *= scale; right[i] *= scale; }
+            }
+            return out;
+        }
+
+        function App() {
+            const [tracks, setTracks] = useState([]);
+            const [isPlaying, setIsPlaying] = useState(false);
+            const [currentTime, setCurrentTime] = useState(0);
+            const [duration, setDuration] = useState(0);
+            const [masterVolume, setMasterVolume] = useState(0); 
+            const [isLiveMode, setIsLiveMode] = useState(false);
+            const [exportState, setExportState] = useState('idle');
+            const [exportFormat, setExportFormat] = useState('mp3');
+            const [showExportMenu, setShowFormatMenu] = useState(false);
+            const [renderProgress, setRenderProgress] = useState(0);
+            
+            const players = useRef({}); 
+            const panners = useRef({}); 
+            const gainNodes = useRef({}); 
+            const progressInterval = useRef(null);
+            const masterChain = useRef(null);
+
+            const hasSolo = useMemo(() => tracks.some(t => t.soloed), [tracks]);
+
+            useEffect(() => {
+                if (!masterChain.current) {
+                    const compressor = new Tone.Compressor({
+                        threshold: -30, ratio: 6, attack: 0.03, release: 0.3, knee: 30
+                    });
+                    const limiter = new Tone.Limiter(-0.5);
+                    compressor.chain(limiter, Tone.Destination);
+                    masterChain.current = { compressor, limiter };
+                }
+            }, []);
+
+            useEffect(() => {
+                Tone.Destination.volume.rampTo(masterVolume, 0.1);
+            }, [masterVolume]);
+
+            const handleFileUpload = async (e) => {
+                const files = Array.from(e.target.files);
+                for (const file of files) {
+                    const id = Math.random().toString(36).substr(2, 9);
+                    const url = URL.createObjectURL(file);
+                    setTracks(prev => [...prev, {
+                        id,
+                        name: file.name.replace(/\.[^/.]+$/, "").toUpperCase(),
+                        url,
+                        volume: 0.8, pan: 0, muted: false, soloed: false, ready: false,
+                        isGuide: /click|guia|cue|count/i.test(file.name)
+                    }]);
+                }
+            };
+
+            const togglePlay = async () => {
+                if (Tone.context.state !== 'running') await Tone.start();
+                if (isPlaying) { Tone.Transport.pause(); setIsPlaying(false); }
+                else { Tone.Transport.start(); setIsPlaying(true); }
+            };
+
+            const stopPlayback = () => {
+                Tone.Transport.stop(); Tone.Transport.seconds = 0;
+                setCurrentTime(0); setIsPlaying(false);
+            };
+
+            const resetAllTracks = () => {
+                setTracks(prev => prev.map(t => ({ ...t, volume: 0.8, pan: 0, muted: false, soloed: false })));
+                setMasterVolume(0); setIsLiveMode(false);
+            };
+
+            const handleExport = async (format) => {
+                if (tracks.length === 0 || exportState !== 'idle') return;
+
+                const readyTracks = tracks.filter(t => players.current[t.id]?.buffer?.loaded);
+                if (readyTracks.length === 0) {
+                    alert('Carregue pelo menos uma faixa de áudio antes de exportar.');
+                    return;
+                }
+
+                setExportState('rendering');
+                setRenderProgress(1);
+                setShowFormatMenu(false);
+
+                try {
+                    const audibleTracks = readyTracks.filter(track => hasSolo ? track.soloed : !track.muted);
+                    if (audibleTracks.length === 0) throw new Error('Nenhuma faixa audível para exportar.');
+
+                    const sampleRate = 44100;
+                    const tempCtx = new OfflineAudioContext(2, 1, sampleRate);
+                    const exportItems = [];
+                    let maxDur = 0;
+
+                    for (let i = 0; i < audibleTracks.length; i++) {
+                        const track = audibleTracks[i];
+                        const sourceBuffer = getNativeAudioBuffer(players.current[track.id].buffer);
+                        maxDur = Math.max(maxDur, sourceBuffer.duration || 0);
+                        const panVal = isLiveMode ? (track.isGuide ? -1 : 1) : track.pan;
+
+                        // Export SEM PITCH: caminho limpo e estável.
+                        // Apenas reamostra para 44.1kHz quando necessário e mistura volume/pan.
+                        const processed = sourceBuffer.sampleRate === sampleRate ? sourceBuffer : resampleBufferToRate(tempCtx, sourceBuffer, sampleRate);
+
+                        exportItems.push({
+                            buffer: processed,
+                            volume: track.volume,
+                            pan: panVal
+                        });
+                        setRenderProgress(5 + Math.round(((i + 1) / audibleTracks.length) * 35));
+                        await new Promise(resolve => setTimeout(resolve, 0));
+                    }
+
+                    const renderDuration = Math.max(maxDur + 0.15, 1);
+                    const renderedBuffer = mixBuffersToStereo(tempCtx, exportItems, renderDuration, sampleRate, setRenderProgress);
+
+                    setRenderProgress(90);
+                    setExportState('converting');
+                    await new Promise(resolve => setTimeout(resolve, 40));
+
+                    const blob = format === 'mp3'
+                        ? await audioBufferToMp3(renderedBuffer, setRenderProgress)
+                        : audioBufferToWav(renderedBuffer);
+
+                    setRenderProgress(99);
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `Trucker-Cap-Multi-Mix-${Date.now()}.${format}`;
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+
+                    setRenderProgress(100);
+                    setTimeout(() => URL.revokeObjectURL(url), 2000);
+                } catch (err) {
+                    console.error('Erro crítico de exportação:', err);
+                    alert('Não foi possível exportar o áudio. Detalhe: ' + (err?.message || err));
+                } finally {
+                    setTimeout(() => {
+                        setExportState('idle');
+                        setRenderProgress(0);
+                    }, 1200);
+                }
+            };
+
+            useEffect(() => {
+                if (isPlaying) {
+                    progressInterval.current = setInterval(() => {
+                        setCurrentTime(Tone.Transport.seconds);
+                        if (Tone.Transport.seconds >= duration && duration > 0) stopPlayback();
+                    }, 100);
+                } else clearInterval(progressInterval.current);
+                return () => clearInterval(progressInterval.current);
+            }, [isPlaying, duration]);
+
+            return html`
+                <div class="max-w-5xl mx-auto p-4 md:p-6 space-y-6 animate-fade-in">
+                    <header class="bg-white p-5 rounded-[2rem] border border-slate-200 shadow-2xl space-y-5">
+                        <div class="flex flex-col md:flex-row md:items-center justify-between gap-6">
+                            <div class="flex items-center gap-3">
+                                <div class="flex items-center gap-3">
+                                    <img src="./logo.png" alt="Trucker Cap Multi Mix" class="w-16 h-16 rounded-2xl shadow-lg shadow-violet-200 object-cover" />
+                                    <div>
+                                        <h1 class="text-xl font-black text-slate-900 tracking-tighter leading-none uppercase">Trucker Cap</h1>
+                                        <p class="text-[10px] text-violet-500 font-black uppercase tracking-[0.2em] mt-0.5">Trucker Cap Multi Mix</p>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="flex flex-wrap items-center gap-2">
+                                <button onClick=${resetAllTracks} class="flex items-center gap-1.5 px-3 py-2 rounded-lg font-black text-[9px] tracking-widest uppercase transition-all bg-slate-100 text-slate-500 hover:bg-slate-200 active:scale-95">
+                                    <${RotateCcw} size=${10} /> REDEFINIR
+                                </button>
+                                <button onClick=${() => setIsLiveMode(!isLiveMode)} class=${cn("flex items-center gap-1.5 px-3 py-2 rounded-lg font-black text-[9px] tracking-widest uppercase transition-all border-2 shadow-sm", isLiveMode ? "bg-violet-600 border-violet-600 text-white shadow-lg" : "bg-white border-slate-200 text-slate-400 hover:border-violet-300")}>
+                                    <${Zap} size=${10} fill=${isLiveMode ? "currentColor" : "none"} /> ${isLiveMode ? 'LIVE SPLIT: ON' : 'ATIVAR AO VIVO'}
+                                </button>
+                                <div class="bg-slate-900 px-4 py-2 rounded-lg font-mono font-bold text-violet-400 shadow-inner text-base">
+                                    ${Math.floor(currentTime/60)}:${(currentTime%60).toFixed(0).padStart(2,'0')}
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="space-y-4">
+                            <input type="range" min="0" max=${duration || 0} step="0.1" value=${currentTime} onChange=${(e) => { Tone.Transport.seconds = parseFloat(e.target.value); setCurrentTime(Tone.Transport.seconds); }} class="progress-bar" />
+                            <div class="flex flex-wrap justify-between items-center gap-6 px-1">
+                                <div class="flex items-center gap-3">
+                                    <button onClick=${stopPlayback} class="p-2.5 hover:bg-slate-100 rounded-full text-slate-600 transition-colors"><${Square} size=${14} fill="currentColor" /></button>
+                                    <button onClick=${togglePlay} class="w-14 h-14 flex items-center justify-center bg-violet-600 text-white rounded-full hover:bg-violet-700 shadow-xl active:scale-95 transition-all">
+                                        ${isPlaying ? html`<${Pause} size=${24} fill="currentColor" />` : html`<${Play} size=${24} fill="currentColor" class="ml-0.5" />`}
+                                    </button>
+                                </div>
+                                <div class="flex items-center gap-2 relative">
+                                    <div class="flex items-stretch shadow-lg rounded-xl overflow-hidden border border-emerald-100">
+                                        <button onClick=${() => handleExport(exportFormat)} disabled=${tracks.length === 0 || exportState !== 'idle'} class="bg-emerald-600 text-white px-4 py-2.5 font-black uppercase text-[9px] tracking-widest hover:bg-emerald-700 disabled:opacity-50 transition-all flex items-center gap-2">
+                                            ${exportState !== 'idle' ? html`<${Loader2} size=${12} class="animate-spin" />` : html`<${Save} size=${12} />`} 
+                                            ${exportState === 'rendering' ? 'RENDERIZANDO...' : exportState === 'converting' ? 'CONVERTENDO...' : 'EXPORTAR ' + exportFormat.toUpperCase()}
+                                        </button>
+                                        <button onClick=${() => setShowFormatMenu(!showExportMenu)} class="bg-emerald-700 text-white px-2.5 border-l border-emerald-500 hover:bg-emerald-800"><${ChevronDown} size=${12} /></button>
+                                    </div>
+                                    ${showExportMenu && html`<div class="absolute bottom-full right-0 mb-2 w-36 bg-white border border-slate-100 rounded-xl shadow-2xl z-50 overflow-hidden animate-fade-in">
+                                        <button onClick=${() => { setExportFormat('mp3'); setShowFormatMenu(false); }} class="w-full px-3 py-2.5 text-left text-[9px] font-black uppercase hover:bg-slate-50 transition-all">MP3 (Lite)</button>
+                                        <button onClick=${() => { setExportFormat('wav'); setShowFormatMenu(false); }} class="w-full px-3 py-2.5 text-left text-[9px] font-black uppercase hover:bg-slate-50 border-t">WAV (Lossless)</button>
+                                    </div>`}
+                                    <label class="cursor-pointer bg-white border border-slate-200 px-5 py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest hover:border-violet-400 transition-all shadow-sm flex items-center gap-2 text-violet-600">
+                                        <${Upload} size=${14} /> STEMS <input type="file" multiple accept="audio/*" class="hidden" onChange=${handleFileUpload} />
+                                    </label>
+                                </div>
+                            </div>
+                        </div>
+
+                        ${exportState !== 'idle' && html`
+                            <div class="bg-slate-100 border border-violet-100 rounded-2xl p-3 animate-fade-in">
+                                <div class="flex justify-between items-center mb-2">
+                                    <span class="text-[9px] font-black uppercase tracking-[0.25em] text-violet-600">
+                                        ${exportState === 'rendering' ? 'Renderizando áudio' : 'Convertendo arquivo'}
+                                    </span>
+                                    <span class="text-[10px] font-black text-slate-500">${renderProgress}%</span>
+                                </div>
+                                <div class="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+                                    <div class="h-full bg-violet-600 rounded-full transition-all duration-300" style=${{ width: `${renderProgress}%` }}></div>
+                                </div>
+                            </div>
+                        `}
+                    </header>
+
+                    <main class="space-y-4">
+                        <div class="flex items-center justify-between px-4">
+                            <h2 class="text-base font-black text-slate-800 uppercase tracking-tighter flex items-center gap-2"><${Activity} size=${16} class="text-violet-600" /> Multi Mix Console</h2>
+                            <div class="flex items-center gap-2.5 bg-violet-50 px-3 py-2 rounded-xl border border-violet-100">
+                                <${Volume2} size=${14} class="text-violet-600" />
+                                <input type="range" min="-60" max="6" step="1" class="w-24 accent-violet-600" value=${masterVolume} onChange=${(e) => setMasterVolume(parseFloat(e.target.value))} />
+                            </div>
+                        </div>
+                        <div class="grid grid-cols-1 gap-3 pb-20">
+                            ${tracks.length === 0 ? html`<div class="p-16 text-center bg-white border-2 border-dashed border-slate-200 rounded-[2.5rem] shadow-inner"><${AudioLines} size=${40} class="mx-auto text-slate-100 mb-3" /><p class="text-slate-400 font-black uppercase text-[9px] tracking-[0.4em]">Carrega os ficheiros para mixar</p></div>` : 
+                            tracks.map(t => html`<${TrackItem} 
+                                key=${t.id} track=${t} hasSolo=${hasSolo} isLiveMode=${isLiveMode} masterChain=${masterChain.current}
+                                onUpdate=${(id, up) => setTracks(prev => prev.map(tr => tr.id === id ? { ...tr, ...up } : tr))} 
+                                onRemove=${(id) => { players.current[id]?.dispose(); panners.current[id]?.dispose(); gainNodes.current[id]?.dispose(); setTracks(prev => prev.filter(tr => tr.id !== id)); }} 
+                                players=${players} panners=${panners} gainNodes=${gainNodes} setGlobalDuration=${setDuration} 
+                            />`)}
+                        </div>
+                    </main>
+                </div>
+            `;
+        }
+
+        function TrackItem({ track, hasSolo, isLiveMode, onUpdate, onRemove, players, panners, gainNodes, setGlobalDuration, masterChain }) {
+            const [ready, setReady] = useState(false);
+            useEffect(() => {
+                const player = new Tone.Player({
+                    url: track.url,
+                    onload: () => { 
+                        setReady(true); 
+                        onUpdate(track.id, { ready: true }); 
+                        setGlobalDuration(d => Math.max(d, player.buffer.duration)); 
+                        player.sync().start(0);
+                    },
+                    loop: false
+                });
+                const panner = new Tone.Panner(0);
+                const gain = new Tone.Gain(track.volume);
+                if (masterChain) player.chain(panner, gain, masterChain.compressor);
+                else player.chain(panner, gain, Tone.Destination);
+                players.current[track.id] = player;
+                panners.current[track.id] = panner;
+                gainNodes.current[track.id] = gain;
+                return () => { player.dispose(); panner.dispose(); gain.dispose(); };
+            }, [track.url, masterChain]);
+
+            useEffect(() => { 
+                if (gainNodes.current[track.id]) {
+                    let isAudible = hasSolo ? track.soloed : !track.muted;
+                    gainNodes.current[track.id].gain.rampTo(isAudible ? track.volume : 0, 0.25);
+                }
+            }, [track.volume, track.muted, track.soloed, hasSolo]);
+            useEffect(() => { if (panners.current[track.id]) {
+                const targetPan = isLiveMode ? (track.isGuide ? -1 : 1) : track.pan;
+                panners.current[track.id].pan.rampTo(targetPan, 0.1);
+            }}, [track.pan, isLiveMode, track.isGuide]);
+
+            return html`
+                <div class=${cn("track-card transition-all duration-300", !ready && "opacity-50 grayscale", track.isGuide && "border-l-8 border-l-violet-600 bg-violet-50/20 shadow-violet-100/30")}>
+                    <div class="flex flex-col lg:flex-row lg:items-center gap-6">
+                        <div class="flex-1 min-w-0">
+                            <div class="flex items-center gap-3">
+                                <div class=${cn("p-2 rounded-xl shadow-sm transition-colors", track.isGuide ? "bg-violet-600 text-white" : "bg-slate-50 text-slate-400 group-hover:bg-violet-100 group-hover:text-violet-600")}>
+                                    <${track.isGuide ? Waves : Music} size=${14} />
+                                </div>
+                                <div class="truncate">
+                                    <h3 class="font-black text-xs uppercase leading-none tracking-tight">${track.name}</h3>
+                                    <div class="flex items-center gap-2 mt-1.5">
+                                        ${track.isGuide && html`<span class="text-violet-600 text-[8px] font-black uppercase tracking-widest leading-none">CUE / GUIA</span>`}
+                                        <button onClick=${() => onUpdate(track.id, { pan: 0, volume: 0.8, muted: false, soloed: false })} class="text-[8px] font-black text-slate-300 hover:text-violet-600 uppercase tracking-widest flex items-center gap-1 transition-colors"><${RefreshCw} size=${9} /> RESET</button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-6 lg:gap-10">
+                            <div class="flex flex-col gap-1.5 w-32">
+                                <div class="flex justify-between text-[9px] font-black text-slate-400 uppercase tracking-widest">
+                                    <div class="flex items-center gap-1"><${Volume1} size=${10} /> Vol</div>
+                                    <span>${Math.round(track.volume * 100)}%</span>
+                                </div>
+                                <input type="range" min="0" max="1.5" step="0.01" value=${track.volume} onChange=${(e) => onUpdate(track.id, { volume: parseFloat(e.target.value) })} class="accent-violet-600 h-1" />
+                            </div>
+                            <div class="flex flex-col gap-1 w-16">
+                                <div class="flex justify-between text-[7px] font-black text-slate-400 uppercase tracking-widest"><span>L</span><span>PAN</span><span>R</span></div>
+                                <input type="range" min="-1" max="1" step="0.1" value=${track.pan} disabled=${isLiveMode} class=${cn(isLiveMode && "opacity-30")} onChange=${(e) => onUpdate(track.id, { pan: parseFloat(e.target.value) })} />
+                            </div>
+                            <div class="flex gap-2 bg-slate-50 p-1 rounded-xl border border-slate-100 shadow-inner">
+                                <button onClick=${() => onUpdate(track.id, { soloed: !track.soloed, muted: false })} class=${cn("w-9 h-9 rounded-lg text-[9px] font-black transition-all", track.soloed ? "bg-amber-500 text-white shadow-lg scale-105" : "text-slate-400 hover:bg-slate-200")}>S</button>
+                                <button onClick=${() => onUpdate(track.id, { muted: !track.muted, soloed: false })} class=${cn("w-9 h-9 rounded-lg text-[9px] font-black transition-all", track.muted ? "bg-red-50 text-white shadow-lg scale-105" : "text-slate-400 hover:bg-slate-200")}>M</button>
+                            </div>
+                            <button onClick=${() => onRemove(track.id)} class="p-2 text-slate-200 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-all transform hover:scale-110"><${Trash2} size=${16} /></button>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(React.createElement(App));
+    </script>
+
+    <script>
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('./sw.js')
+                    .then(() => console.log('Trucker Cap Multi Mix instalado como PWA'))
+                    .catch(error => console.log('Erro ao registrar Service Worker:', error));
+            });
+        }
+    </script>
+
+    <footer style="padding:20px;text-align:center;background:#000;color:#ccc;font-size:12px;line-height:1.6;border-top:1px solid #7c3aed;">
+        <p><strong>© 2026 SAMUEL DE AZEVEDO CURSOS MUSICAIS LTDA.</strong></p>
+        <p>Este aplicativo, incluindo seu código-fonte, design e funcionalidades, é protegido pela Lei nº 9.610/98 (Lei de Direitos Autorais) e demais legislações aplicáveis.</p>
+        <p>A reprodução, distribuição ou utilização não autorizada deste software constitui violação de direitos autorais, sujeitando o infrator às penalidades previstas no artigo 184 do Código Penal Brasileiro.</p>
+        <p><strong>Todos os direitos reservados.</strong></p>
+    </footer>
+
+</body>
+</html>
